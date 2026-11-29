@@ -2,14 +2,16 @@ const bcrypt = require('bcrypt');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/apiError');
 const { User, Topic, Classroom, Assignment, GameResult } = require('../models');
-const { dayKey, currentStreak, evaluateBadges } = require('../utils/badgeEngine');
+const { dayKey, currentStreak } = require('../utils/badgeEngine');
 const { appendProgressEntry } = require('../utils/progress.util');
 const { getRequiredTopicCount } = require('../utils/levelProgress.util');
 const { fullyCompletedTopicIds } = require('../utils/topicCompletion.util');
 const progressStore = require('../utils/progressStore');
 
 const me = asyncHandler(async (req, res) => {
-  // Profil açılınca rozetler yeniden kontrol edilir: yeni eklenen rozetlerin şartını zaten sağlayanlar da kazanır.
+  // Rozetler burada yeniden kontrol EDİLMEZ: her ders/oyun/sınav/AI sohbeti kaydında zaten kontrol ediliyor
+  // (profil her açıldığında 3-4 ekstra sorgu demekti). Sisteme yeni rozet eklenirse, şartı sağlayan eski
+  // kullanıcılar onu bir sonraki kayıtlarında kazanır.
   // Kullanıcı tek sefer yüklenir (yük testi: ikinci findById + tam konu dokümanları CPU'nun büyük kısmını yiyordu).
   const user = await User.findById(req.user.id);
   if (!user) throw new ApiError(404, 'Kullanıcı bulunamadı.');
@@ -26,7 +28,6 @@ const me = asyncHandler(async (req, res) => {
     answers: req.query.answers !== '0',
     populateTopic: true,
   });
-  await evaluateBadges(user, { entries: progress });
   await user.populate('badges');
 
   const streak = currentStreak(progress.map((p) => dayKey(p.completedAt)));
