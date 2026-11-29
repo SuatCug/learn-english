@@ -76,10 +76,23 @@ const getClassroom = asyncHandler(async (req, res) => {
     .populate('topicId', 'title titleTr category level')
     .sort({ assignedAt: -1 });
 
-  // Puanlar: hem bu sınıfa özel ödevleri tamamlamaktan hem de genel egzersiz çözmekten
-  // (herhangi bir topic'i tamamlamaktan) kazanılır — o yüzden öğrencinin TÜM progress
-  // kayıtlarının toplamı kullanılır, sadece ödeve bağlı olanlar değil.
+  // Sınıf puanı SADECE bu sınıfın ödevlerinden gelir: tamamlanan her ödevin puanı
+  // (getResults ile aynı hesap: alıştırmaların son puanlarının ortalaması) toplanır.
+  // Uygulamadaki serbest çalışma puanları dahil edilmez.
   const studentDocs = await User.find({ _id: { $in: classroom.students } }).select('name email level progress');
+  const assignmentTopicIds = [...new Set(assignments.map((a) => a.topicId?._id?.toString()).filter(Boolean))];
+  const assignmentExerciseCounts = await getExerciseCounts(assignmentTopicIds);
+  const homeworkPoints = (progress) => {
+    const byTopic = groupByTopic(progress);
+    return assignments.reduce((sum, assignment) => {
+      const topicId = assignment.topicId?._id?.toString();
+      const entry = topicId ? byTopic.get(topicId) : null;
+      const needed = (topicId && assignmentExerciseCounts.get(topicId)) || 1;
+      if (!entry || entry.groups.size < needed) return sum;
+      const groupScores = [...entry.groups.values()].map((g) => g.score);
+      return sum + Math.round(groupScores.reduce((a, b) => a + b, 0) / groupScores.length);
+    }, 0);
+  };
   const todayKey = new Date().toISOString().slice(0, 10);
 
   // "Topics Completed Today" bir konunun TEK bir egzersizini değil, o konunun TÜM
@@ -94,7 +107,7 @@ const getClassroom = asyncHandler(async (req, res) => {
   const totalExercisesByTopic = new Map(exerciseCountEntries);
 
   const students = studentDocs.map((s) => {
-    const points = s.progress.reduce((sum, p) => sum + p.score, 0);
+    const points = homeworkPoints(s.progress);
     // "Active this week" göstergesi için — öğrencinin en son ne zaman bir egzersiz
     // tamamladığı (gerçek zamanlı çevrimiçi durumu değil, tek bildiğimiz bu).
     const lastActiveAt = s.progress.length

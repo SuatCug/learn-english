@@ -12,7 +12,7 @@ const isClassroomMember = (classroom, userId) =>
 
 const scheduleQuestionEnd = (io, session) => {
   clearTimeout(session.timer);
-  session.timer = setTimeout(() => endQuestion(io, session), gameSession.QUESTION_DURATION_MS);
+  session.timer = setTimeout(() => endQuestion(io, session), gameSession.durationFor(session));
 };
 
 const endQuestion = async (io, session) => {
@@ -46,7 +46,7 @@ const nextQuestionOrEnd = async (io, session) => {
     results.map((r) =>
       appendProgressEntry(r.id, {
         topicId: null,
-        topicTitle: `Live Quiz — ${session.category.charAt(0).toUpperCase() + session.category.slice(1)} (${session.level})`,
+        topicTitle: `${gameSession.titleFor(session)} — ${session.category.charAt(0).toUpperCase() + session.category.slice(1)} (${session.level})`,
         score: r.normalizedScore,
         category: session.category,
         exerciseGroup: 1,
@@ -86,7 +86,8 @@ function registerGameSockets(io) {
     localizeSocket(socket);
     registerAiChatSocket(socket);
 
-    socket.on('game:create', async ({ classroomId, category, level }, callback) => {
+    // gameType: 'quiz' (varsayılan; eski istemciler göndermez) | 'truefalse'
+    socket.on('game:create', async ({ classroomId, category, level, gameType }, callback) => {
       try {
         const classroom = await Classroom.findById(classroomId);
         if (!classroom) return callback?.({ ok: false, message: 'Sınıf bulunamadı.' });
@@ -94,7 +95,7 @@ function registerGameSockets(io) {
           return callback?.({ ok: false, message: 'Bu işlemi sadece öğretmen yapabilir.' });
         }
 
-        const questions = await gameSession.pickQuestions(category, level, gameSession.QUESTIONS_PER_GAME);
+        const questions = await gameSession.pickQuestionsFor(gameType, category, level);
         if (questions.length < 4) {
           return callback?.({ ok: false, message: 'Bu seviye/kategoride yeterli soru yok.' });
         }
@@ -104,13 +105,18 @@ function registerGameSockets(io) {
           hostUserId: socket.user.id,
           category,
           level,
+          gameType,
         });
         session.questions = questions;
 
         socket.join(session.roomCode);
         socket.data.roomCode = session.roomCode;
 
-        callback?.({ ok: true, roomCode: session.roomCode });
+        callback?.({
+          ok: true,
+          roomCode: session.roomCode,
+          game: { gameType: session.gameType, category: session.category, level: session.level },
+        });
       } catch {
         callback?.({ ok: false, message: 'Oyun oluşturulamadı.' });
       }
@@ -138,7 +144,8 @@ function registerGameSockets(io) {
           count: session.players.size,
         });
 
-        callback?.({ ok: true });
+        // Bekleme odasında oyun etiketi ("Cümle Kur · A2") için.
+        callback?.({ ok: true, game: { gameType: session.gameType, category: session.category, level: session.level } });
       } catch {
         callback?.({ ok: false, message: 'Katılım başarısız.' });
       }
@@ -163,11 +170,13 @@ function registerGameSockets(io) {
       callback?.({ ok: true });
     });
 
-    socket.on('game:answer', ({ roomCode, questionId, optionIndex }, callback) => {
+    // optionIndex: seçmeli sorularda (Hızlı Test, Doğru/Yanlış); answer: Cümle Kur'da kelime dizisi,
+    // Eşleştir'de [en, tr] çiftleri. Eski istemciler yalnızca optionIndex gönderir.
+    socket.on('game:answer', ({ roomCode, questionId, optionIndex, answer }, callback) => {
       const session = gameSession.getSession(roomCode);
       if (!session || session.phase !== 'active') return callback?.({ ok: false });
 
-      const result = gameSession.recordAnswer(session, socket.user.id, questionId, optionIndex);
+      const result = gameSession.recordAnswer(session, socket.user.id, questionId, { optionIndex, answer });
       if (!result) return callback?.({ ok: false });
 
       gameSession.pushActivity(
@@ -178,7 +187,7 @@ function registerGameSockets(io) {
       );
       io.to(roomCode).emit('game:activity', session.activityLog[session.activityLog.length - 1]);
 
-      callback?.({ ok: true, correct: result.correct, points: result.points });
+      callback?.({ ok: true, correct: result.correct, points: result.points, matched: result.matched, total: result.total });
 
       maybeEndQuestionEarly(io, session);
     });
