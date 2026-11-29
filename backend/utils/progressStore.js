@@ -10,6 +10,20 @@ const { User, Progress } = require('../models');
 // Rozet/istatistik hesapları ve /users/me?answers=0 için gereken alanlar (cevaplar hariç).
 const LIGHT_FIELDS = 'topicId topicTitle score source category exerciseGroup assignmentId completedAt';
 
+// Taşınırken: her (konu, alıştırma) için yalnızca EN SON denemenin cevapları tutulur, eskilerinki boşaltılır
+// ("Cevapları gör" sadece son denemeyi kullanır). Eşit tarihte dizideki sonraki kayıt daha yeni sayılır.
+const withoutOldAnswers = (entries) => {
+  const latest = new Map(); // "konu|alıştırma" -> dizideki indeks
+  entries.forEach((p, i) => {
+    if (!p.topicId) return;
+    const key = `${p.topicId}|${p.exerciseGroup ?? 1}`;
+    const prev = latest.get(key);
+    if (prev === undefined || new Date(p.completedAt) >= new Date(entries[prev].completedAt)) latest.set(key, i);
+  });
+  const keep = new Set(latest.values());
+  return entries.map((p, i) => (p.topicId && !keep.has(i) && p.answers?.length ? { ...p, answers: [] } : p));
+};
+
 const toObjectId = (id) => (id instanceof mongoose.Types.ObjectId ? id : new mongoose.Types.ObjectId(String(id)));
 
 // Kullanıcının eski dizisini Progress'e kopyalar. findOneAndUpdate ile "sahiplenme" atomiktir:
@@ -46,7 +60,7 @@ const migrateOne = async (userId, key) => {
   try {
     // Eski kayıtlar olduğu gibi (doğrulama/dönüştürme olmadan) kopyalanır: eksik alanlı eski bir satır yüzünden
     // kullanıcının geçmişi taşınamaz hâle gelmesin.
-    await Progress.collection.insertMany(legacy.map((p) => ({ ...p, userId: _id })));
+    await Progress.collection.insertMany(withoutOldAnswers(legacy).map((p) => ({ ...p, userId: _id })));
   } catch (err) {
     // Kopyalama yarıda kaldıysa: eklenenler silinir, işaret kaldırılır; bir sonraki istekte yeniden denenir.
     await Progress.deleteMany({ userId: _id });
@@ -73,7 +87,8 @@ const listForUser = async (userId, { answers = true, populateTopic = false } = {
   let query = Progress.find({ userId: toObjectId(userId) })
     .select(answers ? '-userId -__v' : `${LIGHT_FIELDS} -_id`)
     .sort({ completedAt: 1, _id: 1 });
-  if (populateTopic) query = query.populate({ path: 'topicId', select: 'title titleTr category level', options: { lean: true } });
+  // image: mobildeki 'son çalışılan dersler' kartları konu resmini buradan alır (TopicCard).
+  if (populateTopic) query = query.populate({ path: 'topicId', select: 'title titleTr category level image', options: { lean: true } });
   return query.lean();
 };
 
@@ -102,7 +117,22 @@ const latestForTopic = async (userId, topicId, exerciseGroup) => {
 
 const addEntry = async (userId, entry) => {
   await ensureMigrated(userId);
-  return Progress.create({ ...entry, userId: toObjectId(userId) });
+  const created = await Progress.create({ ...entry, userId: toObjectId(userId) });
+  // Aynı alıştırmanın önceki denemelerinin cevapları artık kullanılmaz ("Cevapları gör" yalnızca son denemeyi
+  // gösterir): yer kaplamasın diye boşaltılır. Puan, tarih ve satırın kendisi kalır.
+  if (created.topicId) {
+    await Progress.updateMany(
+      {
+        userId: created.userId,
+        topicId: created.topicId,
+        exerciseGroup: created.exerciseGroup,
+        _id: { $ne: created._id },
+        'answers.0': { $exists: true },
+      },
+      { $set: { answers: [] } }
+    );
+  }
+  return created;
 };
 
 const removeForUser = (userId) => Progress.deleteMany({ userId: toObjectId(userId) });
@@ -142,4 +172,5 @@ module.exports = {
   addEntry,
   removeForUser,
   migrateAllInBackground,
+  withoutOldAnswers,
 };

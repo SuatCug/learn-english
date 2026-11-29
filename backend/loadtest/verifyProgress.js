@@ -34,6 +34,7 @@ const req = async (method, url, { token, body } = {}) => {
   assert.ok('answers' in p[0], 'tam yanıtta cevaplar var');
   assert.ok(!('answers' in slim.json.data.user.progress[0]), 'hafif yanıtta cevap yok');
   assert.ok(p[0].topicId?._id && p[0].topicId.title && p[0].topicId.category, 'topicId konu bilgisiyle dolu');
+  assert.ok('image' in p[0].topicId, 'kart resmi (image) alanı var');
   assert.ok(new Date(p[0].completedAt) <= new Date(p[p.length - 1].completedAt), 'eskiden yeniye sıralı');
   console.log('seri:', full.json.data.streak, '| biten konu:', full.json.data.user.completedTopicIds.length, '| seviye:', JSON.stringify(full.json.data.levelProgress));
 
@@ -55,6 +56,17 @@ const req = async (method, url, { token, body } = {}) => {
   assert.deepEqual(latest.json.data.entry.answers, answers);
   const after = await req('GET', '/users/me?answers=0', { token });
   assert.equal(after.json.data.user.progress.length, 121);
+
+  // Aynı alıştırmayı tekrar çözünce: yeni denemenin cevapları kalır, eskisininki boşaltılır.
+  const answers2 = [{ questionId: '64b000000000000000000002', answer: 'y' }];
+  await req('POST', '/users/progress', { token, body: { topicId, score: 95, exerciseGroup: 2, answers: answers2 } });
+  const latest2 = await req('GET', `/users/progress/latest?topicId=${topicId}&exerciseGroup=2`, { token });
+  assert.deepEqual(latest2.json.data.entry.answers, answers2);
+  const all = (await req('GET', '/users/me', { token })).json.data.user.progress
+    .filter((e) => String(e.topicId?._id) === String(topicId) && e.exerciseGroup === 2);
+  assert.equal(all.length, 2, 'iki deneme de geçmişte duruyor');
+  assert.deepEqual(all.map((e) => e.score), [77, 95], 'puanlar korunuyor');
+  assert.deepEqual(all[0].answers, [], 'eski denemenin cevapları boşaltıldı');
 
   // Sınıf ekranı (öğretmen): öğrenci listesi ve ödev sonuçları Progress'ten.
   const cls = fixtures.classes[0];
