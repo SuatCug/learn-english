@@ -14,6 +14,7 @@ const registerGameSockets = require('./sockets');
 const { startStreakReminders } = require('./utils/streakReminder');
 const ttsService = require('./services/tts.service');
 const { ensureGameBadges } = require('./utils/gameBadges');
+const { migrateAllInBackground } = require('./utils/progressStore');
 
 const app = express();
 
@@ -59,4 +60,8 @@ connectDB().then(() => {
   startStreakReminders();
   // Oyun Merkezi rozetleri seed çalıştırılmamış veritabanında da olsun.
   ensureGameBadges().catch((err) => console.error('Oyun rozetleri eklenemedi:', err.message));
+  // Eski User.progress dizilerini Progress koleksiyonuna kopyalar (bir kez; taşınmış kullanıcılar atlanır).
+  if (process.env.PROGRESS_MIGRATION !== 'off') {
+    migrateAllInBackground().catch((err) => console.error('İlerleme taşıma hatası:', err.message));
+  }
 });

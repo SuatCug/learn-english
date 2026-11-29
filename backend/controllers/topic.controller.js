@@ -16,21 +16,22 @@ const list = asyncHandler(async (req, res) => {
   if (search) filter.title = { $regex: escapeRegex(search.trim()), $options: 'i' };
 
   // insertMany tüm konulara aynı createdAt'i verebilir; _id ekleme sırasını (= müfredat sırası) korur.
-  const topics = await Topic.find(filter).sort({ createdAt: 1, _id: 1 });
+  // lean: salt okunur listeler mongoose dokümanına çevrilmez (yük testi: en çok CPU dokümana çevirmede gidiyordu).
+  const topics = await Topic.find(filter).sort({ createdAt: 1, _id: 1 }).lean();
   res.json({ success: true, data: { topics } });
 });
 
 const getById = asyncHandler(async (req, res) => {
-  const topic = await Topic.findById(req.params.id);
+  const topic = await Topic.findById(req.params.id).lean();
   if (!topic) throw new ApiError(404, 'Konu bulunamadı.');
   res.json({ success: true, data: { topic } });
 });
 
 const getQuestions = asyncHandler(async (req, res) => {
-  const topic = await Topic.findById(req.params.id);
+  const topic = await Topic.findById(req.params.id).select('passage').lean();
   if (!topic) throw new ApiError(404, 'Konu bulunamadı.');
 
-  const questions = await Question.find({ topicId: topic._id });
+  const questions = await Question.find({ topicId: topic._id }).lean();
   res.json({
     success: true,
     data: {
@@ -43,11 +44,11 @@ const getQuestions = asyncHandler(async (req, res) => {
 // Kullanıcının cevaplarını gerçek doğru cevaplarla sunucu tarafında karşılaştırır;
 // doğru cevaplar sadece kontrol ettikten sonra, sonuç olarak döner (baştan sızdırılmaz).
 const checkAnswers = asyncHandler(async (req, res) => {
-  const topic = await Topic.findById(req.params.id);
+  const topic = await Topic.findById(req.params.id).select('_id').lean();
   if (!topic) throw new ApiError(404, 'Konu bulunamadı.');
 
   const { answers } = req.body;
-  const questions = await Question.find({ topicId: topic._id });
+  const questions = await Question.find({ topicId: topic._id }).lean();
   const questionMap = new Map(questions.map((q) => [q._id.toString(), q]));
 
   let correctCount = 0;

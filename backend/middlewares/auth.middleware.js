@@ -20,7 +20,8 @@ const authenticate = asyncHandler(async (req, res, next) => {
     throw new ApiError(401, 'Geçersiz veya süresi dolmuş oturum. Lütfen tekrar giriş yapın.');
   }
 
-  const user = await User.findById(decoded.id);
+  // Sadece rol okunur: tam doküman (ilerleme geçmişiyle) her istekte yüklenmesin (yük testi bulgusu).
+  const user = await User.findById(decoded.id).select('role').lean();
   if (!user) {
     throw new ApiError(401, 'Kullanıcı bulunamadı.');
   }

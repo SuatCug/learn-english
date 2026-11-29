@@ -1,4 +1,4 @@
-const bcrypt = require('bcryptjs');
+const bcrypt = require('bcrypt');
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/apiError');
 const { User, Topic, Classroom, Assignment, GameResult } = require('../models');
@@ -6,31 +6,40 @@ const { dayKey, currentStreak, evaluateBadges } = require('../utils/badgeEngine'
 const { appendProgressEntry } = require('../utils/progress.util');
 const { getRequiredTopicCount } = require('../utils/levelProgress.util');
 const { fullyCompletedTopicIds } = require('../utils/topicCompletion.util');
+const progressStore = require('../utils/progressStore');
 
 const me = asyncHandler(async (req, res) => {
   // Profil açılınca rozetler yeniden kontrol edilir: yeni eklenen rozetlerin şartını zaten sağlayanlar da kazanır.
-  const plainUser = await User.findById(req.user.id);
-  if (!plainUser) throw new ApiError(404, 'Kullanıcı bulunamadı.');
+  // Kullanıcı tek sefer yüklenir (yük testi: ikinci findById + tam konu dokümanları CPU'nun büyük kısmını yiyordu).
+  const user = await User.findById(req.user.id);
+  if (!user) throw new ApiError(404, 'Kullanıcı bulunamadı.');
   // Otomatik maillerin dili: kullanıcının son kullandığı arayüz dili.
-  if (plainUser.language !== req.lang) {
-    plainUser.language = req.lang;
-    await plainUser.save();
+  if (user.language !== req.lang) {
+    user.language = req.lang;
+    await user.save();
   }
-  await evaluateBadges(plainUser);
 
-  const user = await User.findById(req.user.id).populate('badges').populate('progress.topicId');
+  // İlerleme geçmişi Progress koleksiyonundan (utils/progressStore.js). Yanıt şekli eskisiyle aynı: user.progress,
+  // topicId'si konu başlığı/kategorisi/seviyesiyle doldurulmuş kayıtlar. ?answers=0 → her denemedeki cevaplar
+  // gönderilmez (yeni mobil sürüm; cevaplar 'Cevapları gör'de GET /users/progress/latest ile alınır).
+  const progress = await progressStore.listForUser(user._id, {
+    answers: req.query.answers !== '0',
+    populateTopic: true,
+  });
+  await evaluateBadges(user, { entries: progress });
+  await user.populate('badges');
 
-  const streak = currentStreak(user.progress.map((p) => dayKey(p.completedAt)));
+  const streak = currentStreak(progress.map((p) => dayKey(p.completedAt)));
 
   // Tüm alıştırmaları bitirilmiş konular: istemciler "tamamlandı" işaretini buna göre koyar.
-  const completedSet = await fullyCompletedTopicIds(user.progress);
+  const completedSet = await fullyCompletedTopicIds(progress);
   const completedTopicIds = [...completedSet];
 
   let levelProgress = null;
   if (user.level) {
     const requiredCount = await getRequiredTopicCount(user.level);
     const completedAtLevel = new Set(
-      user.progress
+      progress
         .filter((p) => p.topicId?.level === user.level && completedSet.has(p.topicId._id.toString()))
         .map((p) => p.topicId._id.toString())
     ).size;
@@ -41,7 +50,14 @@ const me = asyncHandler(async (req, res) => {
     };
   }
 
-  res.json({ success: true, data: { user: { ...user.toSafeJSON(), completedTopicIds }, streak, levelProgress } });
+  res.json({ success: true, data: { user: { ...user.toSafeJSON(), progress, completedTopicIds }, streak, levelProgress } });
+});
+
+// Bir konunun (isteğe bağlı: alıştırmanın) en son kaydedilmiş denemesi, kullanıcının verdiği cevaplarla.
+const latestProgress = asyncHandler(async (req, res) => {
+  const { topicId, exerciseGroup } = req.query;
+  const entry = await progressStore.latestForTopic(req.user.id, topicId, exerciseGroup ? Number(exerciseGroup) : null);
+  res.json({ success: true, data: { entry } });
 });
 
 const addProgress = asyncHandler(async (req, res) => {
@@ -145,9 +161,10 @@ const deleteAccount = asyncHandler(async (req, res) => {
   await Classroom.updateMany({ students: user._id }, { $pull: { students: user._id } });
 
   await GameResult.deleteMany({ userId: user._id });
+  await progressStore.removeForUser(user._id);
   await User.deleteOne({ _id: user._id });
 
   res.json({ success: true, message: 'Hesap silindi.' });
 });
 
-module.exports = { me, addProgress, updateProfile, updatePreferences, setLevel, changePassword, deleteAccount };
+module.exports = { me, latestProgress, addProgress, updateProfile, updatePreferences, setLevel, changePassword, deleteAccount };

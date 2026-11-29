@@ -1,4 +1,4 @@
-const { User } = require('../models');
+const { User, Progress } = require('../models');
 const { dayKey } = require('./badgeEngine');
 const { sendStreakReminderEmail } = require('./mail.util');
 
@@ -34,10 +34,25 @@ const streakToRemind = (user, now = new Date()) => {
 
 const sendDueReminders = async (now = new Date()) => {
   if (now.getUTCHours() < reminderHourUtc()) return 0;
-  const users = await User.find(
-    { emailReminders: { $ne: false }, emailVerified: { $ne: false }, 'progress.0': { $exists: true } },
-    'name email language emailReminders emailVerified lastStreakReminderAt progress.completedAt'
-  );
+  // Serisi sürebilecekler: dün ya da bugün en az bir kayıt yapanlar (Progress koleksiyonu).
+  const since = new Date(`${previousDay(dayKey(now))}T00:00:00Z`);
+  const activeIds = await Progress.distinct('userId', { completedAt: { $gte: since } });
+  if (!activeIds.length) return 0;
+  const candidates = await User.find(
+    { _id: { $in: activeIds }, emailReminders: { $ne: false }, emailVerified: { $ne: false } },
+    'name email language emailReminders emailVerified lastStreakReminderAt'
+  ).lean();
+  if (!candidates.length) return 0;
+  // Çalışılan günler (UTC, dayKey ile aynı biçim) kullanıcı başına tek sorguda.
+  const dayRows = await Progress.aggregate([
+    { $match: { userId: { $in: candidates.map((u) => u._id) } } },
+    { $group: { _id: '$userId', days: { $addToSet: { $dateToString: { format: '%Y-%m-%d', date: '$completedAt' } } } } },
+  ]);
+  const daysByUser = new Map(dayRows.map((r) => [String(r._id), r.days]));
+  const users = candidates.map((u) => ({
+    ...u,
+    progress: (daysByUser.get(String(u._id)) ?? []).map((d) => ({ completedAt: `${d}T12:00:00Z` })),
+  }));
   let sent = 0;
   for (const user of users) {
     const streak = streakToRemind(user, now);

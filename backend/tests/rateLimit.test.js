@@ -56,3 +56,17 @@ test('şifremi unuttum: aynı adrese saatte 5 istek', async (t) => {
   assert.equal(await post('/forgot', { email: 'c@x.com' }), 429);
   assert.equal(await post('/forgot', { email: 'd@x.com' }), 200);
 });
+
+test('login: aynı IP\'den aynı anda giren kalabalık sınıf engellenmez; 429 cevapları sayılmaz', async (t) => {
+  const { server, post } = await startApp(t);
+  t.after(() => server.close());
+
+  // 60 öğrenci aynı anda (aynı okul IP'si) doğru şifreyle girer: hiçbiri 429 almaz.
+  const codes = await Promise.all(Array.from({ length: 60 }, (_, i) => post('/login', { email: `s${i}@x.com`, password: 'ok' })));
+  assert.deepEqual(codes, Array(60).fill(200));
+
+  // Kilitli hesaba gelen 429'lar IP sayacını büyütmez: IP genelinde 50 hatalı deneme sınırına ulaşılmaz.
+  for (let i = 0; i < 10; i += 1) await post('/login', { email: 'z@x.com', password: 'bad' });
+  for (let i = 0; i < 45; i += 1) assert.equal(await post('/login', { email: 'z@x.com', password: 'bad' }), 429);
+  assert.equal(await post('/login', { email: 'y@x.com', password: 'ok' }), 200);
+});

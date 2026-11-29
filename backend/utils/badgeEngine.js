@@ -1,5 +1,28 @@
 const { Badge, Topic, Conversation, GameResult } = require('../models');
 const { fullyCompletedTopicIds } = require('./topicCompletion.util');
+const progressStore = require('./progressStore');
+
+// Rozet listesi ve seviyelerin konu kimlikleri nadiren değişir; her ders/oyun kaydında yeniden
+// sorgulanmasın diye kısa süre bellekte tutulur (yük testi bulgusu).
+const BADGE_CACHE_MS = 60 * 1000;
+const LEVEL_CACHE_MS = 10 * 60 * 1000;
+let badgeCache = null; // { at, badges }
+const levelTopicCache = new Map(); // level -> { at, ids }
+
+const getAllBadges = async () => {
+  if (!badgeCache || Date.now() - badgeCache.at > BADGE_CACHE_MS) {
+    badgeCache = { at: Date.now(), badges: await Badge.find().sort({ order: 1 }) };
+  }
+  return badgeCache.badges;
+};
+
+const getLevelTopicIds = async (level) => {
+  const hit = levelTopicCache.get(level);
+  if (hit && Date.now() - hit.at <= LEVEL_CACHE_MS) return hit.ids;
+  const ids = (await Topic.find({ level }).distinct('_id')).map((id) => id.toString());
+  levelTopicCache.set(level, { at: Date.now(), ids });
+  return ids;
+};
 
 const dayKey = (date) => new Date(date).toISOString().slice(0, 10);
 
@@ -37,10 +60,10 @@ const currentStreak = (days) => {
 };
 
 // Rozet koşullarının hesaplanması için kullanıcının tüm etkinliklerinden tek seferde özet çıkarır:
-// dersler (progress), sınavlar (examResults), Level Test, AI sohbetleri (Conversation) ve canlı oyunlar.
-const buildStats = async (user) => {
+// dersler (Progress kayıtları: entries), sınavlar (examResults), Level Test, AI sohbetleri (Conversation) ve canlı oyunlar.
+const buildStats = async (user, entries) => {
   // Canlı oyun (Live Game) kayıtlarının topicId'si yoktur — gerçek bir konu tamamlanmış sayılmaz.
-  const lessonEntries = user.progress.filter((p) => p.topicId);
+  const lessonEntries = entries.filter((p) => p.topicId);
   // Konu, TÜM alıştırmaları bitince tamamlanmış sayılır (utils/topicCompletion.util.js).
   const completedTopicIds = await fullyCompletedTopicIds(lessonEntries);
 
@@ -53,8 +76,8 @@ const buildStats = async (user) => {
 
   let levelCompleted = false;
   if (user.level) {
-    const levelTopicIds = await Topic.find({ level: user.level }).distinct('_id');
-    levelCompleted = levelTopicIds.length > 0 && levelTopicIds.every((id) => completedTopicIds.has(id.toString()));
+    const levelTopicIds = await getLevelTopicIds(user.level);
+    levelCompleted = levelTopicIds.length > 0 && levelTopicIds.every((id) => completedTopicIds.has(id));
   }
 
   // Sonucu (değerlendirmesi) alınmış AI sohbetleri: moda göre sayı ve en yüksek puan.
@@ -82,12 +105,12 @@ const buildStats = async (user) => {
     topicsByCategory,
     levelCompleted,
     perfectCount: lessonEntries.filter((p) => p.score === 100).length,
-    longestStreak: longestStreak(new Set(user.progress.map((p) => dayKey(p.completedAt)))),
+    longestStreak: longestStreak(new Set(entries.map((p) => dayKey(p.completedAt)))),
     placementCompleted: Boolean(user.placementTestCompleted),
     examsPassed: new Set((user.examResults ?? []).filter((r) => r.passed).map((r) => r.level)).size,
     aiCount,
     aiBest,
-    gamesPlayed: user.progress.filter((p) => p.source === 'game').length,
+    gamesPlayed: entries.filter((p) => p.source === 'game').length,
     soloGames: soloRows.reduce((n, r) => n + r.count, 0),
     soloTypes: soloRows.length,
     soloLongestPerfect: soloRows.reduce((max, r) => Math.max(max, r.longestPerfect ?? 0), 0),
@@ -113,8 +136,9 @@ const criteriaCheckers = {
 
 // Kullanıcının henüz kazanmadığı rozetleri kontrol edip kazandırır; yeni kazanılanları döndürür.
 // Ders/oyun bitişinde, sınav ve Level Test gönderiminde, AI sohbeti bitişinde ve profil açılışında çağrılır.
-const evaluateBadges = async (user) => {
-  const allBadges = await Badge.find().sort({ order: 1 });
+// entries: kullanıcının ilerleme kayıtları zaten yüklendiyse (ör. /users/me) tekrar sorgulanmaz.
+const evaluateBadges = async (user, { entries } = {}) => {
+  const allBadges = await getAllBadges();
 
   // Artık var olmayan rozetlere (eski seed'lerde silinip yeniden yaratılanlar) kalan bağlantıları temizle,
   // aynı rozetin tekrarını da at.
@@ -124,7 +148,9 @@ const evaluateBadges = async (user) => {
   if (cleaned) user.badges = [...earnedIds];
 
   const candidateBadges = allBadges.filter((b) => !earnedIds.has(b._id.toString()));
-  const stats = candidateBadges.length ? await buildStats(user) : null;
+  const stats = candidateBadges.length
+    ? await buildStats(user, entries ?? (await progressStore.loadStatsEntries(user)))
+    : null;
   const newlyAwarded = candidateBadges.filter((badge) => criteriaCheckers[badge.criteriaType]?.(stats, badge));
 
   if (newlyAwarded.length) user.badges.push(...newlyAwarded.map((b) => b._id));
@@ -133,4 +159,10 @@ const evaluateBadges = async (user) => {
   return newlyAwarded;
 };
 
-module.exports = { evaluateBadges, dayKey, currentStreak, longestStreak, criteriaCheckers };
+// Testler her senaryoda farklı sahte veri kullanır; önbelleği sıfırlamak için.
+const resetBadgeCaches = () => {
+  badgeCache = null;
+  levelTopicCache.clear();
+};
+
+module.exports = { evaluateBadges, resetBadgeCaches, dayKey, currentStreak, longestStreak, criteriaCheckers };

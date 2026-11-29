@@ -9,6 +9,7 @@ const {
   changePasswordRules,
   deleteAccountRules,
   setLevelRules,
+  latestProgressRules,
 } = require('../validations/user.validation');
 
 router.get('/me', authenticate, userController.me);
@@ -18,5 +19,6 @@ router.patch('/me/level', authenticate, setLevelRules, validate, userController.
 router.patch('/me/password', authenticate, changePasswordRules, validate, userController.changePassword);
 router.delete('/me', authenticate, deleteAccountRules, validate, userController.deleteAccount);
 router.post('/progress', authenticate, progressRules, validate, userController.addProgress);
+router.get('/progress/latest', authenticate, latestProgressRules, validate, userController.latestProgress);
 
 module.exports = router;

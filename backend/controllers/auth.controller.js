@@ -1,5 +1,5 @@
 const crypto = require('crypto');
-const bcrypt = require('bcryptjs');
+const bcrypt = require('bcrypt');
 const { OAuth2Client } = require('google-auth-library');
 const { normalizeEmail } = require('validator');
 const asyncHandler = require('../utils/asyncHandler');

@@ -3,7 +3,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const { Badge, Topic, Conversation, GameResult } = require('../models');
-const { evaluateBadges, longestStreak, currentStreak, dayKey } = require('../utils/badgeEngine');
+const progressStore = require('../utils/progressStore');
+const { evaluateBadges, resetBadgeCaches, longestStreak, currentStreak, dayKey } = require('../utils/badgeEngine');
 
 // Konu tamamlama alıştırma sayısını Question koleksiyonundan okur (utils/topicCompletion.util.js);
 // testte veritabanı yok: her konu tek alıştırmalı sayılır.
@@ -77,6 +78,9 @@ const lesson = (topicId, { score = 80, category = 'grammar', day = 0 } = {}) => 
 });
 
 const mockDb = (t, { levelTopicIds = [], aiRows = [], soloRows = [] } = {}) => {
+  resetBadgeCaches();
+  // İlerleme kayıtları Progress koleksiyonundan gelir; testte kullanıcı nesnesindeki diziden okunur.
+  t.mock.method(progressStore, 'loadStatsEntries', async (user) => user.progress);
   t.mock.method(Badge, 'find', () => ({ sort: async () => BADGES }));
   t.mock.method(Topic, 'find', () => ({ distinct: async () => levelTopicIds }));
   t.mock.method(Conversation, 'aggregate', async () => aiRows);

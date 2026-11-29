@@ -1,8 +1,15 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/apiError');
-const { Classroom, Assignment, Topic, User, Question } = require('../models');
+const { Classroom, Assignment, Topic, User } = require('../models');
 const { generateJoinCode } = require('../utils/joinCode');
 const { getExerciseCounts, groupByTopic } = require('../utils/topicCompletion.util');
+const progressStore = require('../utils/progressStore');
+
+// Öğrenci listesine her öğrencinin ilerleme kayıtlarını (Progress koleksiyonu, cevaplar hariç) ekler.
+const withProgress = async (students) => {
+  const byUser = await progressStore.listForUsers(students.map((s) => s._id));
+  return students.map((s) => ({ ...s, progress: byUser.get(String(s._id)) ?? [] }));
+};
 
 const createUniqueJoinCode = async () => {
   for (let attempt = 0; attempt < 10; attempt += 1) {
@@ -79,7 +86,8 @@ const getClassroom = asyncHandler(async (req, res) => {
   // Sınıf puanı SADECE bu sınıfın ödevlerinden gelir: tamamlanan her ödevin puanı
   // (getResults ile aynı hesap: alıştırmaların son puanlarının ortalaması) toplanır.
   // Uygulamadaki serbest çalışma puanları dahil edilmez.
-  const studentDocs = await User.find({ _id: { $in: classroom.students } }).select('name email level progress');
+  // İlerleme kayıtları Progress koleksiyonundan, öğrenci başına (cevaplar hariç).
+  const studentDocs = await withProgress(await User.find({ _id: { $in: classroom.students } }).select('name email level').lean());
   const assignmentTopicIds = [...new Set(assignments.map((a) => a.topicId?._id?.toString()).filter(Boolean))];
   const assignmentExerciseCounts = await getExerciseCounts(assignmentTopicIds);
   const homeworkPoints = (progress) => {
@@ -101,10 +109,8 @@ const getClassroom = asyncHandler(async (req, res) => {
   const referencedTopicIds = [
     ...new Set(studentDocs.flatMap((s) => s.progress.filter((p) => p.topicId).map((p) => p.topicId.toString()))),
   ];
-  const exerciseCountEntries = await Promise.all(
-    referencedTopicIds.map(async (topicId) => [topicId, (await Question.distinct('exerciseGroup', { topicId })).length || 1])
-  );
-  const totalExercisesByTopic = new Map(exerciseCountEntries);
+  // Konu başına alıştırma sayısı (önbellekli, tek sorgu; eskiden konu başına ayrı sorgu atılıyordu).
+  const totalExercisesByTopic = await getExerciseCounts(referencedTopicIds);
 
   const students = studentDocs.map((s) => {
     const points = homeworkPoints(s.progress);
@@ -178,10 +184,10 @@ const getResults = asyncHandler(async (req, res) => {
 
   const [assignments, students] = await Promise.all([
     Assignment.find({ classroomId: classroom._id }).populate('topicId', 'title titleTr category level').sort({ assignedAt: 1 }),
-    User.find({ _id: { $in: classroom.students } }).select('name email progress'),
+    User.find({ _id: { $in: classroom.students } }).select('name email').lean().then(withProgress),
   ]);
 
-  // Ayrı bir sonuç şeması yok: her (öğrenci, ödev) çifti için user.progress içinden
+  // Ayrı bir sonuç şeması yok: her (öğrenci, ödev) çifti için öğrencinin ilerleme kayıtları içinden
   // assignmentId eşleşmesi aranıyor.
   // Ödev, konunun TÜM alıştırmaları bitince tamamlanmış sayılır; puan = her alıştırmanın son puanının ortalaması.
   const exerciseCounts = await getExerciseCounts(assignments.map((a) => a.topicId?._id).filter(Boolean));

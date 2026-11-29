@@ -1,4 +1,4 @@
-const { body } = require('express-validator');
+const { body, query } = require('express-validator');
 const { newPasswordRule } = require('./password.rule');
 const { LEVEL_ORDER } = require('../utils/levelProgress.util');
 
@@ -31,4 +31,9 @@ const setLevelRules = [
   body('level').isIn(LEVEL_ORDER).withMessage(`Seviye şunlardan biri olmalıdır: ${LEVEL_ORDER.join(', ')}.`),
 ];
 
-module.exports = { progressRules, updateProfileRules, preferencesRules, changePasswordRules, deleteAccountRules, setLevelRules };
+const latestProgressRules = [
+  query('topicId').isMongoId().withMessage('Geçerli bir topicId zorunludur.'),
+  query('exerciseGroup').optional().isInt({ min: 1 }).withMessage('exerciseGroup pozitif bir tam sayı olmalıdır.'),
+];
+
+module.exports = { progressRules, latestProgressRules, updateProfileRules, preferencesRules, changePasswordRules, deleteAccountRules, setLevelRules };

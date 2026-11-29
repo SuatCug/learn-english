@@ -1,0 +1,15 @@
+{
+  "name": "learn-english-loadtest",
+  "private": true,
+  "description": "Yük testi: backend'i bellekteki MongoDB ile çalıştırır, canlı DB'ye yazmaz.",
+  "scripts": {
+    "export-data": "node exportData.js",
+    "server": "node server.js",
+    "http": "node httpLoad.js",
+    "live": "node liveGameLoad.js"
+  },
+  "dependencies": {
+    "mongodb-memory-server": "^10.4.3",
+    "socket.io-client": "^4.8.4"
+  }
+}

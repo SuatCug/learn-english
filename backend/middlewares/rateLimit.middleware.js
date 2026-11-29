@@ -29,15 +29,44 @@ const limiter = ({ windowMs, limit, message, key, skipSuccessfulRequests = false
 
 const tooMany = (minutes) => `Çok fazla deneme yaptın. Lütfen ${minutes} dakika sonra tekrar dene.`;
 
+// Sadece hatalı şifreleri (401) sayan sınır. express-rate-limit'in skipSuccessfulRequests'i her isteği
+// gelir gelmez sayıp başarılı olunca geri aldığı için, aynı anda giren kalabalık bir sınıf (aynı okul IP'si)
+// henüz cevabı dönmemiş istekler yüzünden 429 alıyor, 429 cevapları da "hatalı" sayılıp IP 15 dk kilitleniyordu
+// (yük testi bulgusu). Burada sayaç yalnızca cevap 401 olunca artar; 429 ve diğer cevaplar sayılmaz.
+const failureLimiter = ({ windowMs, limit, key, message }) => {
+  const hits = new Map(); // anahtar -> { count, resetAt }
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+  }, windowMs).unref();
+
+  return (req, res, next) => {
+    const k = key(req);
+    const now = Date.now();
+    const entry = hits.get(k);
+    if (entry && entry.resetAt > now && entry.count >= limit) {
+      res.setHeader('Retry-After', Math.ceil((entry.resetAt - now) / 1000));
+      return next(new ApiError(429, message));
+    }
+    res.on('finish', () => {
+      if (res.statusCode !== 401) return;
+      const t = Date.now();
+      const cur = hits.get(k);
+      if (!cur || cur.resetAt <= t) hits.set(k, { count: 1, resetAt: t + windowMs });
+      else cur.count += 1;
+    });
+    next();
+  };
+};
+
 // Login: aynı hesap için aynı IP'den 15 dakikada 10 hatalı deneme; IP genelinde 50 hatalı deneme.
-const loginPerAccount = limiter({
+const loginPerAccount = failureLimiter({
   windowMs: 15 * MINUTE,
   limit: 10,
-  skipSuccessfulRequests: true,
   key: (req) => `${req.ip}|${emailOf(req)}`,
   message: tooMany(15),
 });
-const loginPerIp = limiter({ windowMs: 15 * MINUTE, limit: 50, skipSuccessfulRequests: true, message: tooMany(15) });
+const loginPerIp = failureLimiter({ windowMs: 15 * MINUTE, limit: 50, key: (req) => req.ip, message: tooMany(15) });
 
 // Kayıt: her kayıt doğrulama maili gönderir. Aynı IP'den saatte 30 kayıt (bir sınıfın topluca kaydı sığar).
 const register = limiter({ windowMs: 60 * MINUTE, limit: 30, message: tooMany(60) });

@@ -7,4 +7,5 @@ module.exports = {
   Assignment: require('./assignment.model'),
   Conversation: require('./conversation.model'),
   GameResult: require('./gameResult.model'),
+  Progress: require('./progress.model'),
 };

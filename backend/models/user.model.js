@@ -79,7 +79,11 @@ const userSchema = new mongoose.Schema(
     role: { type: String, enum: ['user', 'admin'], default: 'user' },
     level: { type: String, enum: ['A1', 'A2', 'B1', 'B2'], default: null },
     placementTestCompleted: { type: Boolean, default: false },
-    progress: { type: [progressEntrySchema], default: [] },
+    // ESKİ: ilerleme geçmişi artık ayrı Progress koleksiyonunda (models/progress.model.js). Bu alan sadece
+    // henüz taşınmamış eski kayıtlar için okunur (utils/progressStore.js), varsayılan olarak hiç yüklenmez.
+    progress: { type: [progressEntrySchema], default: undefined, select: false },
+    // Eski progress dizisi Progress koleksiyonuna kopyalandığında dolar (bir kez, otomatik).
+    progressMigratedAt: { type: Date },
     examResults: { type: [examResultSchema], default: [] },
     badges: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Badge' }],
     // Arayüz dili: kullanıcıya giden otomatik maillerin (seri hatırlatma) dili. Profil açılışında güncellenir.
@@ -115,7 +119,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.methods.toSafeJSON = function toSafeJSON() {
-  const { _id, name, email, role, level, placementTestCompleted, progress, examResults, badges, isPremium, createdAt, emailReminders } =
+  const { _id, name, email, role, level, placementTestCompleted, examResults, badges, isPremium, createdAt, emailReminders } =
     this;
   const hasPassword = this.hasPassword !== false;
   return {
@@ -125,7 +129,6 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
     role,
     level,
     placementTestCompleted,
-    progress,
     examResults: examResults ?? [],
     badges,
     isPremium,
@@ -136,3 +139,5 @@ userSchema.methods.toSafeJSON = function toSafeJSON() {
 };
 
 module.exports = mongoose.model('User', userSchema);
+// Progress koleksiyonu aynı alan tanımlarını kullanır (models/progress.model.js).
+module.exports.progressEntryDefinition = progressEntrySchema.obj;

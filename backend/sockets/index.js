@@ -72,7 +72,7 @@ function registerGameSockets(io) {
       const token = socket.handshake.auth?.token;
       if (!token) return next(new Error('unauthorized'));
       const decoded = verifyToken(token);
-      const user = await User.findById(decoded.id);
+      const user = await User.findById(decoded.id).select('name').lean();
       if (!user) return next(new Error('unauthorized'));
       socket.user = { id: user._id.toString(), name: user.name };
       next();
