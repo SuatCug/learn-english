@@ -1,6 +1,5 @@
 const { User } = require('../models');
 const { evaluateBadges } = require('./badgeEngine');
-const { maybeLevelUp } = require('./levelProgress.util');
 
 // Hem normal ders tamamlamada (user.controller.js#addProgress) hem de canlı oyun bitişinde
 // (sockets/index.js) kullanılan ortak "ilerleme ekle + kaydet + rozet değerlendir" adımı.
@@ -23,9 +22,8 @@ const appendProgressEntry = async (userId, entryFields) => {
   await user.save();
 
   const newlyAwardedBadges = await evaluateBadges(user);
-  const leveledUpTo = await maybeLevelUp(user);
-
-  return { user, newlyAwardedBadges, leveledUpTo };
+  // Seviye atlama artık yalnızca seviye sınavıyla (exam.controller.js); alan eski istemciler için null kalır.
+  return { user, newlyAwardedBadges, leveledUpTo: null };
 };
 
 module.exports = { appendProgressEntry };

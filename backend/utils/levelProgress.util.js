@@ -1,41 +1,28 @@
 const { Topic } = require('../models');
-const { fullyCompletedTopicIds } = require('./topicCompletion.util');
 
 const LEVEL_ORDER = ['A1', 'A2', 'B1', 'B2'];
 
-// Bir sonraki seviyeye geçmek için tamamlanması istenen konu sayısı. Bir seviyede bundan
-// daha az konu varsa, hedef o seviyenin gerçek konu sayısına düşürülür —
-// aksi halde imkansız bir hedef olurdu.
-const LEVEL_UP_TOPICS_REQUIRED = 80;
+// Seviye sınavının (istemcide) açılması için mevcut seviyede bitirilmesi gereken konu sayısı.
+// Konular herhangi bir kategoriden sayılır (writing zorunlu değil; AI konuşmaları sayılmaz).
+// Bir seviyede bundan daha az konu varsa hedef o seviyenin gerçek konu sayısına düşürülür.
+const LEVEL_UP_TOPICS_REQUIRED = 50;
 
 const getRequiredTopicCount = async (level) => {
   const totalAtLevel = await Topic.countDocuments({ level });
   return Math.min(LEVEL_UP_TOPICS_REQUIRED, totalAtLevel);
 };
 
-// Kullanıcının mevcut seviyesinde yeterli sayıda (farklı) konu tamamlanmışsa bir sonraki
-// CEFR seviyesine otomatik geçirir. user.progress zaten güncel/kaydedilmiş olmalı.
-const maybeLevelUp = async (user) => {
-  if (!user.level) return null;
-
-  const levelIndex = LEVEL_ORDER.indexOf(user.level);
-  const nextLevel = LEVEL_ORDER[levelIndex + 1];
-  if (!nextLevel) return null;
-
-  // Yalnızca TÜM alıştırmaları bitirilmiş konular sayılır.
-  const distinctTopicIds = [...(await fullyCompletedTopicIds(user.progress))];
-  if (!distinctTopicIds.length) return null;
-
-  const completedAtLevel = await Topic.countDocuments({ _id: { $in: distinctTopicIds }, level: user.level });
-  const requiredCount = await getRequiredTopicCount(user.level);
-
-  if (requiredCount > 0 && completedAtLevel >= requiredCount) {
-    user.level = nextLevel;
-    await user.save();
-    return nextLevel;
-  }
-
-  return null;
+// Seviye atlama yalnızca seviye sınavıyla olur (exam.controller.js#submitExam).
+// Geçilen sınav kullanıcının seviyesinde ya da üstündeyse, sınavın bir üst seviyesine geçirir.
+// Kaydetmez — çağıran user.save() yapar. B2 en üst seviye: geçilse de atlama olmaz.
+const levelUpAfterExam = (user, examLevel, passed) => {
+  if (!passed) return null;
+  const examIndex = LEVEL_ORDER.indexOf(examLevel);
+  const nextLevel = LEVEL_ORDER[examIndex + 1];
+  if (examIndex < 0 || !nextLevel) return null;
+  if (LEVEL_ORDER.indexOf(user.level) > examIndex) return null;
+  user.level = nextLevel;
+  return nextLevel;
 };
 
-module.exports = { LEVEL_ORDER, LEVEL_UP_TOPICS_REQUIRED, getRequiredTopicCount, maybeLevelUp };
+module.exports = { LEVEL_ORDER, LEVEL_UP_TOPICS_REQUIRED, getRequiredTopicCount, levelUpAfterExam };

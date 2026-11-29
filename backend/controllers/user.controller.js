@@ -37,7 +37,7 @@ const me = asyncHandler(async (req, res) => {
     levelProgress = {
       completed: completedAtLevel,
       total: requiredCount,
-      percent: requiredCount ? Math.round((completedAtLevel / requiredCount) * 100) : 0,
+      percent: requiredCount ? Math.min(100, Math.round((completedAtLevel / requiredCount) * 100)) : 0,
     };
   }
 

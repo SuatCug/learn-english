@@ -3,6 +3,7 @@ const ApiError = require('../utils/apiError');
 const { User } = require('../models');
 const { EXAM_LEVELS, buildExam, toPublicExam, countQuestions } = require('../data/levelExams');
 const { evaluateBadges } = require('../utils/badgeEngine');
+const { levelUpAfterExam } = require('../utils/levelProgress.util');
 
 // Sınavlar statik veriden (data/levelExams.js) kurulur; veritabanına seed edilmez.
 // Her seviye için tek bir kez kurulup bellekte tutulur.
@@ -91,6 +92,8 @@ const submitExam = asyncHandler(async (req, res) => {
     takenAt: new Date(),
   };
   user.examResults = [...(user.examResults || []).filter((r) => r.level !== exam.level), entry];
+  // Seviye atlama: sınav geçilince (kendi seviyesi ya da üstü) bir üst seviyeye.
+  const leveledUpTo = levelUpAfterExam(user, exam.level, passed);
   await user.save();
   const newlyAwardedBadges = await evaluateBadges(user);
 
@@ -108,6 +111,7 @@ const submitExam = asyncHandler(async (req, res) => {
       results,
       transcripts,
       newlyAwardedBadges,
+      leveledUpTo,
       user: user.toSafeJSON(),
     },
   });

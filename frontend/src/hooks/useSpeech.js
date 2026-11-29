@@ -33,6 +33,10 @@ function pickEnglishVoice() {
 }
 
 // Kullanıcı konuşurken anlık metni (interim) gösterir; konuşma bitince onFinal(text) çağrılır.
+// Konuşma bitti sayılmadan önce beklenen sessizlik ve hiç konuşulmazsa dinlemenin açık kalacağı süre.
+const SILENCE_MS = 3500;
+const NO_SPEECH_MS = 10000;
+
 export function useSpeechRecognition({ onFinal }) {
   const [listening, setListening] = useState(false);
   const [interim, setInterim] = useState('');
@@ -52,10 +56,19 @@ export function useSpeechRecognition({ onFinal }) {
     const recognition = new Recognition();
     recognition.lang = 'en-US';
     recognition.interimResults = true;
-    recognition.continuous = false;
+    // Kullanıcı yavaş konuşabilir, düşünürken durabilir: sürekli dinlenir; ancak SILENCE_MS boyunca yeni bir şey
+    // duyulmazsa (ya da mikrofona dokununca) biter. Hiç konuşulmazsa NO_SPEECH_MS sonra kapanır.
+    recognition.continuous = true;
     let finalText = '';
+    let silenceTimer = null;
+    const armSilence = (ms) => {
+      clearTimeout(silenceTimer);
+      silenceTimer = setTimeout(() => recognition.stop(), ms);
+    };
+    armSilence(NO_SPEECH_MS);
 
     recognition.onresult = (event) => {
+      armSilence(SILENCE_MS);
       let interimText = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
@@ -76,6 +89,7 @@ export function useSpeechRecognition({ onFinal }) {
       }
     };
     recognition.onend = () => {
+      clearTimeout(silenceTimer);
       recognitionRef.current = null;
       setListening(false);
       setInterim('');
@@ -108,6 +122,13 @@ export function useSpeechRecognition({ onFinal }) {
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
+// Sırası gelen cümlenin sesi bu kadar sürede gelmezse tarayıcının sesiyle okunur (sunucu yavaşken sessiz kalınmasın).
+// Üst üste iki kez olursa bu sayfada sunucu sesi bırakılır.
+const TTS_WAIT_MS = 12000;
+const USE_SERVER_VOICE = false;
+const withTimeout = (promise, ms = TTS_WAIT_MS) =>
+  Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error('TTS zaman aşımı')), ms))]);
+
 // AI'nın sesi: sunucudaki Piper "Cori" sesi (POST /api/ai/tts). Sunucu ses üretemezse
 // (Piper kurulu değil, ağ hatası) tarayıcının kendi İngilizce sesine düşer.
 export function useSpeechSynthesis(level) {
@@ -116,7 +137,14 @@ export function useSpeechSynthesis(level) {
   const audioRef = useRef(null);
   const abortRef = useRef(null);
   const requestIdRef = useRef(0);
-  const piperUnavailableRef = useRef(false); // 503 gelirse bu sayfada bir daha denenmez
+  // Sunucu sesi (Cori) şimdilik KAPALI: Render ücretsiz planı ilk cümleden sonrakileri çok geç üretiyor. Sunucu
+  // güçlenince USE_SERVER_VOICE = true yapmak yeterli (503 gelirse ya da üst üste 2 kez gecikirse yine bırakılır).
+  const piperUnavailableRef = useRef(!USE_SERVER_VOICE);
+  const failuresRef = useRef(0);
+  const noteTtsResult = useCallback((ok) => {
+    failuresRef.current = ok ? 0 : failuresRef.current + 1;
+    if (failuresRef.current >= 2) piperUnavailableRef.current = true;
+  }, []);
   // Akışlı okuma kuyruğu (AI cevabı gelirken cümle cümle): { items: [{ text, blob }], playing, done, controller }
   const queueRef = useRef(null);
 
@@ -172,15 +200,19 @@ export function useSpeechSynthesis(level) {
       setSpeaking(true); // ses hazırlanırken de "AI is speaking" görünsün
 
       try {
-        const res = await fetch(`${API_URL}/ai/tts`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ text, level }),
-          signal: controller.signal,
-        });
-        if (res.status === 503) piperUnavailableRef.current = true;
-        if (!res.ok) throw new Error(`TTS ${res.status}`);
-        const blob = await res.blob();
+        const blob = await withTimeout(
+          fetch(`${API_URL}/ai/tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({ text, level }),
+            signal: controller.signal,
+          }).then((res) => {
+            if (res.status === 503) piperUnavailableRef.current = true;
+            if (!res.ok) throw new Error(`TTS ${res.status}`);
+            return res.blob();
+          })
+        );
+        noteTtsResult(true);
         if (requestId !== requestIdRef.current) return; // bu arada durduruldu ya da yeni cevap geldi
 
         const audio = new Audio(URL.createObjectURL(blob));
@@ -194,10 +226,11 @@ export function useSpeechSynthesis(level) {
         await audio.play();
       } catch (err) {
         if (err.name === 'AbortError' || requestId !== requestIdRef.current) return;
+        noteTtsResult(false);
         speakWithBrowser(text);
       }
     },
-    [level, token, stopAudio, speakWithBrowser]
+    [level, token, stopAudio, speakWithBrowser, noteTtsResult]
   );
 
   // --- Akışlı okuma: AI cevabı daha bitmeden ilk cümle seslendirilir (bekleme ~5 sn → ~3 sn). ---
@@ -239,9 +272,10 @@ export function useSpeechSynthesis(level) {
         queue.playing = false;
         playNext(queue);
       };
-      item.blob
+      withTimeout(item.blob)
         .then((blob) => {
           if (queueRef.current !== queue) return;
+          noteTtsResult(true);
           const audio = new Audio(URL.createObjectURL(blob));
           audioRef.current = audio;
           audio.onended = () => {
@@ -254,6 +288,7 @@ export function useSpeechSynthesis(level) {
         })
         .catch(() => {
           if (queueRef.current !== queue) return;
+          noteTtsResult(false);
           // Sunucu sesi yoksa bu cümle tarayıcının sesiyle okunur; bitince sıradaki cümleye geçilir.
           if (!synthSupported) return done();
           const utterance = new SpeechSynthesisUtterance(item.text);
@@ -266,7 +301,7 @@ export function useSpeechSynthesis(level) {
           window.speechSynthesis.speak(utterance);
         });
     },
-    [finishIfDrained, level]
+    [finishIfDrained, level, noteTtsResult]
   );
 
   const startStream = useCallback(() => {
