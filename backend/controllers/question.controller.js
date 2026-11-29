@@ -1,6 +1,9 @@
 const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/apiError');
 const { Question } = require('../models');
+const { clearCache } = require('../utils/memoryCache');
+
+// Ders soruları bellekte önbelleklenir (topic.controller.js); her değişiklikte temizlenir.
 
 const create = asyncHandler(async (req, res) => {
   const { topicId, type, title, options, correctAnswer, matchingPairs, explanation, level, isPlacementQuestion } =
@@ -18,6 +21,7 @@ const create = asyncHandler(async (req, res) => {
     isPlacementQuestion: Boolean(isPlacementQuestion),
   });
 
+  clearCache('content:');
   res.status(201).json({ success: true, message: 'Soru oluşturuldu.', data: { question } });
 });
 
@@ -30,6 +34,7 @@ const update = asyncHandler(async (req, res) => {
     if (req.body[field] !== undefined) question[field] = req.body[field];
   });
   await question.save();
+  clearCache('content:');
 
   res.json({ success: true, message: 'Soru güncellendi.', data: { question } });
 });
@@ -39,6 +44,7 @@ const remove = asyncHandler(async (req, res) => {
   if (!question) throw new ApiError(404, 'Soru bulunamadı.');
 
   await question.deleteOne();
+  clearCache('content:');
   res.json({ success: true, message: 'Soru silindi.' });
 });
 

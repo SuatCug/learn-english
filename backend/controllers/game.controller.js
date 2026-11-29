@@ -3,6 +3,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const ApiError = require('../utils/apiError');
 const { User, GameResult } = require('../models');
 const { evaluateBadges } = require('../utils/badgeEngine');
+const { cached } = require('../utils/memoryCache');
 
 // Oyun Merkezi (tek kişilik oyunlar) sonuçları, rozetleri ve haftalık sıralama.
 
@@ -11,6 +12,8 @@ const POINTS_CORRECT = 100;
 const POINTS_SPEED_MAX = 50;
 const HISTORY_LIMIT = 30;
 const LEADERBOARD_SIZE = 20;
+// Sıralama tüm oyun sonuçlarını toplar; her açılışta yeniden hesaplanmasın diye 30 sn bellekte tutulur.
+const LEADERBOARD_TTL_MS = 30 * 1000;
 
 // Haftanın başı (Pazartesi 00:00, Türkiye saati UTC+3).
 const TR_OFFSET_MS = 3 * 60 * 60 * 1000;
@@ -115,23 +118,28 @@ const myResults = asyncHandler(async (req, res) => {
 // Sıralama: bu hafta (varsayılan) ya da tüm zamanlar, toplam puana göre ilk 20 + kullanıcının kendi sırası.
 const leaderboard = asyncHandler(async (req, res) => {
   const period = req.query.period === 'all' ? 'all' : 'week';
-  const match = period === 'week' ? { playedAt: { $gte: weekStart() } } : {};
-  const rows = await GameResult.aggregate([
-    { $match: match },
-    { $group: { _id: '$userId', score: { $sum: '$score' }, games: { $sum: 1 } } },
-    { $sort: { score: -1, games: 1, _id: 1 } },
-  ]);
+  const since = period === 'week' ? weekStart() : null;
+  // Anahtar haftanın başlangıcını içerir: Pazartesi olunca yeni hafta ayrı hesaplanır.
+  const { rows, byId } = await cached(`leaderboard:${period}:${since?.getTime() ?? 'all'}`, LEADERBOARD_TTL_MS, async () => {
+    const match = since ? { playedAt: { $gte: since } } : {};
+    const all = await GameResult.aggregate([
+      { $match: match },
+      { $group: { _id: '$userId', score: { $sum: '$score' }, games: { $sum: 1 } } },
+      { $sort: { score: -1, games: 1, _id: 1 } },
+    ]);
+    const topIds = all.slice(0, LEADERBOARD_SIZE).map((r) => r._id);
+    const users = await User.find({ _id: { $in: topIds } }).select('name level').lean();
+    return { rows: all, byId: new Map(users.map((u) => [u._id.toString(), u])) };
+  });
 
   const top = rows.slice(0, LEADERBOARD_SIZE);
-  const users = await User.find({ _id: { $in: top.map((r) => r._id) } }).select('name level').lean();
-  const byId = new Map(users.map((u) => [u._id.toString(), u]));
   const meIndex = rows.findIndex((r) => r._id.toString() === req.user.id);
 
   res.json({
     success: true,
     data: {
       period,
-      since: period === 'week' ? weekStart() : null,
+      since,
       entries: top
         .filter((r) => byId.has(r._id.toString())) // silinmiş hesaplar atlanır
         .map((r, i) => {
